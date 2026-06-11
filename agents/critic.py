@@ -3,6 +3,7 @@ import os
 from pydantic import BaseModel
 from langchain_ollama import ChatOllama
 from core.scoring import compute_score, score_to_verdict
+from core.shapley import compute_shapley_values
 from graph.state import PipelineState
 
 
@@ -25,7 +26,7 @@ def _get_llm() -> ChatOllama:
     global _llm
     if _llm is None:
         _llm = ChatOllama(
-            model=os.getenv("OLLAMA_MODEL", "mistral"),
+            model=os.getenv("OLLAMA_MODEL", "phi3:mini"),
             base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
             temperature=0,
         )
@@ -47,6 +48,13 @@ def critic_node(state: PipelineState) -> dict:
     # Deterministic scoring — verdict is computed here, not by the LLM
     score = compute_score(constraints)
     verdict = score_to_verdict(score)
+    shapley_values = compute_shapley_values(constraints)
+
+    enriched_constraints = []
+    for constraint in constraints:
+        enriched_constraint = dict(constraint)
+        enriched_constraint["shapley_weight"] = shapley_values.get(constraint["id"])
+        enriched_constraints.append(enriched_constraint)
 
     llm = _get_llm().with_structured_output(CriticOutput)
     constraints_summary = json.dumps(
@@ -56,9 +64,10 @@ def critic_node(state: PipelineState) -> dict:
                 "sub_claim": c["sub_claim"],
                 "polarity": c["polarity"],
                 "confidence": round(c["confidence"], 2),
+                "shapley_weight": round(c.get("shapley_weight") or 0.0, 4),
                 "explanation": c.get("explanation", ""),
             }
-            for c in constraints
+            for c in enriched_constraints
         ],
         indent=2,
     )
@@ -86,4 +95,5 @@ def critic_node(state: PipelineState) -> dict:
         "verdict": verdict,
         "contradictions": [c.model_dump() for c in response.contradictions],
         "reasoning": response.reasoning,
+        "constraints": enriched_constraints,
     }

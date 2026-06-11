@@ -1,0 +1,805 @@
+\documentclass[12pt]{article}
+\usepackage{amssymb}
+\usepackage[english]{babel}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{titlesec}
+\setcounter{secnumdepth}{4}
+\titleformat{\subsubsection}{\normalfont\normalsize\bfseries}{\thesubsubsection}{1em}{}
+\titlespacing*{\subsubsection}{0pt}{3.25ex plus 1ex minus .2ex}{1.5ex plus .2ex}
+\usepackage[letterpaper,top=2cm,bottom=2cm,left=2.5cm,right=2.5cm,marginparwidth=1.75cm]{geometry}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage[colorlinks=true, allcolors=black]{hyperref}
+\usepackage{pmboxdraw}
+\usepackage{listings}
+\usepackage{longtable}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{ragged2e}
+\usepackage{xcolor}
+\usepackage{mdframed}
+
+% Highlight box for favored dataset
+\newmdenv[
+  backgroundcolor=yellow!15,
+  linecolor=orange!70,
+  linewidth=1.5pt,
+  roundcorner=4pt,
+  innertopmargin=6pt,
+  innerbottommargin=6pt
+]{favoritebox}
+
+\begin{document}
+
+\thispagestyle{empty}
+
+\noindent
+{\Huge \textbf{Studio Projektowe}} \\[0.2cm]
+{\large Etap 2: Implementacja agentów} \\[0.1cm]
+{\small \textbf{Temat:} Shapley-Guided Constraint Satisfaction in Multi-Agent LLM Systems}
+
+\vspace{0.8cm}
+
+\noindent
+\begin{tabular}{@{}ll}
+    \textbf{Autorzy:}        & Jakub Sikora, Serhii Zeliuk \\
+    \textbf{Kierunek:}       & Informatyka i Systemy Inteligentne \\
+    \textbf{Specjalizacja:}  & Inżynieria Oprogramowania \\
+    \textbf{Wydział:}        & EAIIIB \\
+    \textbf{Data:}           & \today
+\end{tabular}
+
+\vspace{0.4cm}
+\hrule
+\vspace{1cm}
+
+\newpage\tableofcontents
+\newpage
+
+% ─────────────────────────────────────────────────────────────────
+\section{Plan projektu}
+% ─────────────────────────────────────────────────────────────────
+
+\subsection{Faza 1 -- Wybór domeny i danych \checkmark}
+
+Wybór zbioru FEVEROUS jako głównego datasetu (z opcjonalnym FEVER jako dodatkowym
+punktem odniesienia). Filtrowanie instancji według atrybutu \texttt{challenge} do
+kategorii \texttt{multi\_hop} i \texttt{numerical\_reasoning}. Przygotowanie trzech
+wariantów podziału danych:
+\begin{itemize}
+    \item \textbf{clean} -- oryginalne evidence z FEVEROUS (eksperymenty E1),
+    \item \textbf{noisy\_1} -- do puli evidence dokładany 1 niezwiązany fragment (E2, wariant A),
+    \item \textbf{noisy\_2} -- 2 niezwiązane fragmenty (E2, wariant B).
+\end{itemize}
+Przeprowadzenie studium literaturowego (patrz Sekcja~2).
+
+\subsection{Faza 2 -- Implementacja agentów \checkmark} 
+
+\subsubsection*{Architektura i orkiestracja}
+Pipeline czterech agentów zaimplementowany w \textbf{LangGraph} (graf stanów z
+jawnie zdefiniowanymi przejściami między agentami). LangGraph oferuje deterministyczny
+przepływ sterowania i łatwe testowanie izolowanych węzłów -- kluczowe przy debugowaniu
+pipelinu przed ekspertymentami.
+
+\begin{figure}[H]
+\centering
+\footnotesize
+\texttt{claim} $\longrightarrow$
+\fbox{Generator} $\longrightarrow$
+\fbox{Retriever} $\longrightarrow$
+\fbox{Verifier} $\longrightarrow$
+\fbox{Critic} $\longrightarrow$
+\fbox{MaxSAT + Shapley} $\longrightarrow$
+\texttt{verdict}
+\caption{Uproszczony przepływ pipelinu agentów}
+\end{figure}
+
+\subsubsection*{Modele językowe}
+\begin{itemize}
+    \item \textbf{Ollama (lokalnie)} -- Llama~3.2 lub Mistral~7B dla agentów
+        Retriever, Verifier i Critic (liczne, tanie wywołania; pełna reprodukowalność).
+
+    \item \textbf{Mistral (API)} -- szybkie zużywający się limit tokenów - do przetestowania przy gotowym pipelinie.
+\end{itemize}
+
+\subsubsection*{Schemat formalny constraintu}
+Każdy constraint jest obiektem \texttt{Constraint}:
+\begin{itemize}
+    \item \textbf{id} -- unikalny identyfikator
+    \item \textbf{source\_chunk\_id} -- identyfikator fragmentu evidence
+    \item \textbf{natural\_language} -- oryginalne zdanie lub zawartość komórki tabeli
+    \item \textbf{polarity} -- \texttt{SUPPORTS} / \texttt{REFUTES} / \texttt{NEUTRAL}
+    \item \textbf{confidence} -- wartość $[0,1]$ z log-prawdopodobieństw tokenu (nie samodeklaracja modelu)
+    \item \textbf{formal} -- atom propozycjonalny dla PySAT
+    \item \textbf{shapley\_weight} -- uzupełniany w Fazie~3
+\end{itemize}
+
+\subsubsection*{Role agentów}
+
+\subsubsection{Generator.}
+Rozbija claim na atomowe pod-twierdzenia niezależnie weryfikowalne.
+Wyjście: JSON \texttt{\{"sub\_claims": ["...", "..."]\}}.
+Model: Gemini Flash.
+
+\subsubsection{Retriever.}
+Dla każdego pod-twierdzenia wskazuje relevantne fragmenty z puli 20--25 kandydatów.
+Wyjście: \texttt{\{"sub\_claim\_i": ["chunk\_id\_1", ...]\}}.
+Model: Llama 3.2 (Ollama). \textbf{W E3}: sabotujący Retriever zwraca losowe lub
+niezwiązane fragmenty.
+
+\subsubsection{Verifier.}
+Wywołanie per para (fragment, pod-twierdzenie) -- produkuje obiekt \texttt{Constraint}
+z polarnością i confidence opartą na log-prawdopodobieństwach.
+Model: Llama 3.2 (Ollama). \textbf{W E3}: sabotujący Verifier odwraca polarność.
+
+\subsubsection{Critic.}
+Przyjmuje wszystkie constraints naraz; identyfikuje pary sprzeczne (ten sam
+pod-claim, przeciwne polarności lub sprzeczne wartości numeryczne).
+Wyjście: lista \texttt{contradictions} jako metadana przekazywana do solvera.
+Model: Llama 3.2 / Mistral (Ollama).
+
+\subsection{Faza 3 -- Obliczanie wartości Shapleya}
+
+Dla $n$ constraints (n $\geq 15$) dokładne obliczenie wymaga $2^n$ ewaluacji.
+Stosowana jest aproksymacja \textbf{Monte Carlo Shapley} ($m = 1000$ permutacji):
+
+\[
+\hat{\phi}_i = \frac{1}{m} \sum_{k=1}^{m}
+\bigl[v(S_k \cup \{i\}) - v(S_k)\bigr]
+\]
+
+gdzie $v(S)$ to wynik solvera MaxSAT na podzbiorze $S$ (suma wag spełnionych klauzul).
+Każde wywołanie solvera zajmuje kilka milisekund (PySAT), więc $1000$ iteracji $\times$
+kilka~ms daje kilka sekund na claim -- akceptowalny koszt.
+
+Interpretacja: $\hat{\phi}_i$ wysoka oznacza, że fragment $i$ istotnie zmienia
+spójność rozwiązania -- jest ważnym dowodem. Fragments z $\hat{\phi}_i < 0$ aktywnie
+szkodzą spójności i powinny być ,,ukarane'' niską wagą w solverze. W E3 oczekuje się,
+że fragmenty wstrzyknięte przez złego agenta uzyskają ujemne lub bliskie zeru wartości
+Shapleya.
+
+\subsection{Faza 4 -- Solver MaxSAT}
+
+Solver \textbf{RC2} z biblioteki \textbf{PySAT} (Partial Weighted MaxSAT).
+Każdy constraint staje się ważoną klauzulą -- waga to wartość Shapleya $\hat{\phi}_i$
+przeskalowana do liczb całkowitych. Solver minimalizuje sumę wag niespełnionych
+klauzul.
+
+\textbf{Evidence strength} (miara pewności systemu):
+\[
+\text{ES} = \frac{\sum_{i \in \text{sat}} \hat{\phi}_i}{\sum_{i} |\hat{\phi}_i|}
+\]
+
+Jeśli $\text{ES} < \theta$ (próg, np.\ 0,4), system zwraca \textit{NOT ENOUGH INFO}
+zamiast werdyktu -- operacjonalizacja ,,niewystarczającej siły dowodu'' z założeń projektu.
+
+\textbf{Hallucination rate} (definicja operacyjna):
+\[
+\text{HR} = \frac{\#\{\text{ES} > \theta \;\wedge\; \text{verdict} \neq \text{ground truth}\}}
+                 {\#\{\text{ES} > \theta\}}
+\]
+System był ,,pewny'' ale się mylił.
+
+\subsection{Faza 5 -- Eksperymenty E1, E2, E3}
+
+\subsubsection*{Porównywane warianty}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Wariant} & \textbf{Opis} & \textbf{Eksperymenty} \\
+\midrule
+Single LLM    & claim + wszystkie fragmenty w jednym prompcie & E1 \\
+B1: MAS + voting & werdykt przez majority vote agentów & E1, E3 \\
+B2: MAS + CSP  & MaxSAT z wagami jednostkowymi (flat) & E1, E2, E3 \\
+M1: MAS + CSP + Shapley & MaxSAT z wagami Shapleya & E1, E2, E3 \\
+\bottomrule
+\end{tabular}
+\caption{Porównywane warianty systemu}
+\end{table}
+
+\subsubsection{E1 -- Główny eksperyment.}
+Dane: \texttt{clean}. Pytanie: czy Shapley poprawia decyzje?
+Oczekiwany wynik: M1 $>$ B2 $>$ B1 $\geq$ Single LLM, przy najniższym HR dla M1.
+
+\subsubsection{E2 -- Degradacja przy błędnym evidence.}
+Dane: \texttt{noisy\_1} i \texttt{noisy\_2}. Warianty: B2 vs M1.
+Pytanie: czy Shapley spowalnia degradację jakości przy rosnącej liczbie błędnych fragmentów?
+Oczekiwany wynik: accuracy M1 maleje wolniej niż B2 wraz z liczbą wstrzykniętych fragmentów.
+Weryfikacja bezpośrednia: czy fragmenty ,,noisy'' otrzymują niższe wartości Shapleya
+niż oryginalne.
+
+\subsubsection{E3 -- Detekcja złego agenta.}
+Dane: \texttt{clean} z sabotującym agentem.
+Warianty sabotażu: (a) Retriever zwraca losowe fragmenty, (b) Verifier odwraca polarność.
+Porównanie: B1 vs B2 vs M1.
+Metryki dodatkowe: $\hat{\phi}$ złego agenta vs agentów poprawnych.
+Oczekiwany wynik: wartość Shapleya źródeł od złego agenta jest istotnie niższa.
+
+\subsection{Faza 6 -- Ewaluacja i pisanie}
+
+\subsubsection*{Śledzenie eksperymentów}
+Wszystkie runy logowane w \textbf{MLflow} (lokalny serwer, bez konta zewnętrznego).
+Każdy run rejestruje: konfigurację (model, dataset, wariant), metryki (accuracy,
+macro-F1, HR), artefakty (rozkłady wartości Shapleya, macierze konfuzji).
+Konfiguracja eksperymentów zarządzana przez \textbf{Hydra} (pliki YAML -- jeden
+na wariant).
+
+\subsubsection*{Metryki ewaluacyjne}
+
+\begin{itemize}
+    \item \textbf{Accuracy} -- globalna poprawność klasyfikacji.
+    \item \textbf{Macro-F1} -- F1 uśrednione po klasach (uwzględnia nierównoliczność klas).
+    \item \textbf{Hallucination Rate (HR)} -- odsetek pewnych błędnych werdyktów (definicja operacyjna w Fazie~4).
+    \item \textbf{Shapley contribution złego agenta} -- tylko E3: średnia $\hat{\phi}$ źródeł
+        od sabotującego agenta vs pozostałych.
+\end{itemize}
+
+\subsubsection*{Struktura repozytorium}
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single]
+project/
+|-- data/
+|   |-- feverous/          # surowe dane FEVEROUS
+|   |-- processed/         # przefiltrowane instancje (multi-hop, numerical)
+|   `-- noisy/             # warianty E2 (noisy_1, noisy_2)
+|-- agents/
+|   |-- generator.py       # Gemini Flash
+|   |-- retriever.py       # Llama 3.2 (Ollama)
+|   |-- verifier.py        # Llama 3.2 (Ollama)
+|   `-- critic.py          # Llama 3.2 / Mistral (Ollama)
+|-- core/
+|   |-- constraint.py      # dataclass Constraint
+|   |-- maxsat.py          # wrapper RC2 (PySAT)
+|   `-- shapley.py         # Monte Carlo Shapley
+|-- baselines/
+|   |-- single_llm.py      # Single LLM
+|   |-- voting.py          # B1: MAS + voting
+|   `-- csp_flat.py        # B2: MAS + CSP, flat weights
+|-- graph/
+|   `-- pipeline.py        # LangGraph: definicja grafu agentow
+|-- experiments/
+|   |-- e1_main.py
+|   |-- e2_noisy.py
+|   `-- e3_bad_agent.py
+|-- configs/               # Hydra: YAML per wariant
+|   |-- e1_m1.yaml
+|   |-- e1_b1.yaml
+|   `-- ...
+`-- evaluation/
+    `-- metrics.py         # accuracy, macro-F1, HR, Shapley stats
+\end{lstlisting}
+
+\subsubsection*{Tech-stack -- podsumowanie}
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Warstwa} & \textbf{Technologia} & \textbf{Rola} \\
+\midrule
+Dane           & \texttt{feverous}, \texttt{pandas}         & ładowanie i filtrowanie \\
+Orkiestracja   & \textbf{LangGraph}                        & graf stanów agentów \\
+LLM (lokalnie) & \textbf{Ollama} + Llama~3.2 / Mistral~7B  & Retriever, Verifier, Critic \\
+LLM (API)      & \textbf{Gemini Flash}                     & Generator \\
+LLM (opcja)    & \textbf{Mistral} via OpenRouter            & wariant ablacyjny \\
+Walidacja JSON & \texttt{pydantic}                         & schematy wyjść agentów \\
+CSP / MaxSAT   & \textbf{PySAT} (RC2)                      & solver ważony \\
+Shapley        & własna impl.\ NumPy (MC)                  & aproksymacja wartości Shapleya \\
+Eksperymenty   & \textbf{MLflow} + \textbf{Hydra}          & śledzenie i konfiguracja \\
+Metryki        & \texttt{scikit-learn}                     & accuracy, macro-F1 \\
+Środowisko     & Python~3.11, \texttt{uv}                  & zarządzanie pakietami \\
+\bottomrule
+\end{tabular}
+\caption{Podsumowanie tech-stacku projektu}
+\end{table}
+
+% ─────────────────────────────────────────────────────────────────
+─────────────────────────────────────────────────────────────────
+\section{Implementacja agentów -- Faza 2}
+% ─────────────────────────────────────────────────────────────────
+
+Niniejszy rozdział opisuje zrealizowaną implementację pipelinu agentowego zgodnie
+z założeniami Fazy~2 projektu. Kod źródłowy znajduje się w repozytorium
+
+\hyperlink{jksikora/studio\_projektowe01}{https://github.com/jksikora/studio\_projektowe01}.
+% ─────────────────────────────────────────────────────────────────
+\subsection{Struktura repozytorium}
+% ─────────────────────────────────────────────────────────────────
+
+Projekt zorganizowany jest w pięć głównych pakietów Pythona oraz katalog konfiguracyjny:
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single]
+project/
+|-- agents/
+|   |-- generator.py     # dekompozycja claimu na pod-twierdzenia
+|   |-- retriever.py     # selekcja relevantnych fragmentow evidence
+|   |-- verifier.py      # weryfikacja par (pod-twierdzenie, chunk)
+|   `-- critic.py        # wykrywanie sprzecznosci + scoring
+|-- core/
+|   |-- constraint.py    # dataclass Constraint (Pydantic)
+|   `-- scoring.py       # compute_score(), score_to_verdict()
+|-- graph/
+|   |-- pipeline.py      # definicja grafu LangGraph
+|   `-- state.py         # typowany slownik PipelineState
+|-- data/
+|   |-- loader.py        # ladowanie danych z JSON
+|   `-- mock_data.json   # przykladowe instancje FEVEROUS
+`-- main.py              # punkt wejscia, kolorowy CLI
+\end{lstlisting}
+
+Taka organizacja zapewnia wyraźne oddzielenie warstwy agentów
+(\texttt{agents/}), logiki domenowej (\texttt{core/}), orkiestracji grafu
+(\texttt{graph/}) i danych (\texttt{data/}). Każdy pakiet jest niezależnie
+testowalny i wymienialny -- co jest kluczowe przy planowanych eksperymentach E3,
+gdzie poszczególni agenci będą zastępowani wersjami sabotującymi.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Model danych -- \texttt{Constraint}}
+% ─────────────────────────────────────────────────────────────────
+
+Centralną strukturą danych pipelinu jest klasa \texttt{Constraint} zdefiniowana
+w \texttt{core/constraint.py} przy użyciu biblioteki \textbf{Pydantic}:
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+class Constraint(BaseModel):
+    id: str                          # UUID[:8]
+    source_chunk_id: str             # ID fragmentu evidence
+    natural_language: str            # oryginalny tekst fragmentu
+    polarity: Literal["SUPPORTS", "REFUTES", "NEUTRAL"]
+    confidence: float                # wartosc w [0.0, 1.0]
+    sub_claim: str                   # pod-twierdzenie, ktorego dotyczy
+    reasoning_steps: list[str]       # chain-of-thought Verifier
+    explanation: str                 # jednozdaniowe podsumowanie
+\end{lstlisting}
+
+W stosunku do schematu formalnego opisanego w Szkicu projektu (Sekcja~1)
+zrealizowana implementacja wprowadza dwa rozszerzenia:
+\begin{itemize}
+    \item pole \textbf{\texttt{reasoning\_steps}} -- lista kroków myślowych
+        (chain-of-thought) produkowanych przez agenta Verifier; ułatwia
+        inspekcję logiki modelu i debugging pipeline'u,
+    \item pole \textbf{\texttt{sub\_claim}} -- jawne przypisanie constraintu
+        do konkretnego pod-twierdzenia, co umożliwia Critic grupowanie
+        constraints według pod-twierdzeń przy detekcji sprzeczności.
+\end{itemize}
+
+Pole \texttt{shapley\_weight} jest już obecne w dataclassie i służy do
+zapisu wartości Shapleya obliczanej po fazie scoringu, dzięki czemu każdy
+constraint ma przypisany swój wkład do wyniku końcowego.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Stan pipelinu -- \texttt{PipelineState}}
+% ─────────────────────────────────────────────────────────────────
+
+Przepływ danych między agentami realizowany jest przez współdzielony, typowany
+słownik stanu \texttt{PipelineState} (moduł \texttt{graph/state.py}).
+Każdy węzeł LangGraph przyjmuje aktualny stan i zwraca słownik z polami do
+zaktualizowania -- LangGraph scala wyniki automatycznie.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Pole stanu} & \textbf{Typ} & \textbf{Producent} \\
+\midrule
+\texttt{claim}            & \texttt{str}        & wejście zewnętrzne \\
+\texttt{evidence\_pool}   & \texttt{list[dict]} & wejście zewnętrzne \\
+\texttt{sub\_claims}      & \texttt{list[str]}  & Generator \\
+\texttt{retrieved\_evidence} & \texttt{dict[str, list[str]]} & Retriever \\
+\texttt{constraints}      & \texttt{list[dict]} & Verifier \\
+\texttt{multi\_hop\_notes}& \texttt{list[str]}  & Verifier \\
+\texttt{contradictions}   & \texttt{list[dict]} & Critic \\
+\texttt{score}            & \texttt{float}      & Critic \\
+\texttt{verdict}          & \texttt{str}        & Critic \\
+\texttt{reasoning}        & \texttt{str}        & Critic \\
+\bottomrule
+\end{tabular}
+\caption{Pola stanu pipelinu i ich producenci}
+\end{table}
+
+Inicjalizacja stanu w \texttt{main.py} zawiera puste wartości domyślne dla
+wszystkich pól opcjonalnych, co pozwala wywoływać pipeline bez wcześniejszego
+przetwarzania -- ważne przy testowaniu izolowanych węzłów.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Orkiestracja -- LangGraph}
+% ─────────────────────────────────────────────────────────────────
+
+Graf agentów zdefiniowany jest w \texttt{graph/pipeline.py}:
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+def build_pipeline():
+    graph = StateGraph(PipelineState)
+    graph.add_node("generator", generator_node)
+    graph.add_node("retriever", retriever_node)
+    graph.add_node("verifier", verifier_node)
+    graph.add_node("critic",   critic_node)
+    graph.add_edge(START,       "generator")
+    graph.add_edge("generator", "retriever")
+    graph.add_edge("retriever", "verifier")
+    graph.add_edge("verifier",  "critic")
+    graph.add_edge("critic",    END)
+    return graph.compile()
+\end{lstlisting}
+
+Wynikowy graf to sekwencja liniowa czterech węzłów. W bieżącej implementacji
+(Faza~2) stosowany jest deterministyczny przepływ bez warunków rozgałęzień --
+pozwala to na łatwe śledzenie przepływu danych i izolowane testowanie
+poszczególnych węzłów. W fazie eksperymentów E3 przewidziane jest
+rozszerzenie grafu o węzły warunkowe (np.\ wybór między poprawnym a
+sabotującym Retrieverem) poprzez metodę \texttt{add\_conditional\_edges}.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Agenci}
+% ─────────────────────────────────────────────────────────────────
+
+\subsubsection{Generator (\texttt{agents/generator.py})}
+
+Agent Generator realizuje dekompozycję oryginalnego twierdzenia na 4--6
+atomowych pod-twierdzeń niezależnie weryfikowalnych. Model językowy
+wywoływany jest z \texttt{temperature=0} (deterministyczne wyjście) i
+\textbf{strukturyzowanym wyjściem} przez \texttt{with\_structured\_output(GeneratorOutput)},
+co eliminuje konieczność parsowania surowego tekstu -- Pydantic waliduje
+odpowiedź modelu automatycznie.
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+class GeneratorOutput(BaseModel):
+    sub_claims: list[str]
+\end{lstlisting}
+
+\noindent\textbf{System prompt} precyzuje cztery reguły:
+niezależna weryfikowalność każdego pod-twierdzenia,
+pokrycie wszystkich twierdzeń faktycznych z oryginału,
+zakaz tworzenia pod-twierdzeń niewynikających z claimu,
+zwięzłość i konkretność sformułowań.
+
+\noindent\textbf{Uwaga implementacyjna.} W bieżącej wersji Generator korzysta
+z modelu \textbf{Mistral} przez Ollama (nie Gemini Flash jak planowano
+pierwotnie), co upraszcza konfigurację środowiska lokalnego. Przejście na
+Gemini Flash (API) jest zaplanowane przed eksperymentami E1, kiedy konieczna
+będzie obsługa większej liczby claimów.
+
+\subsubsection{Retriever (\texttt{agents/retriever.py})}
+
+Retriever iteruje po wszystkich pod-twierdzeniach wygenerowanych przez
+Generator i dla każdego z nich wskazuje 4--5 najbardziej relevantnych
+fragmentów z puli evidence. Wywołanie LLM jest osobne per pod-twierdzenie
+-- zapobiega to problemowi z długim kontekstem i umożliwia precyzyjną
+kontrolę retrieval per pod-claim.
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+class RetrieverOutput(BaseModel):
+    chunk_ids: list[str]
+\end{lstlisting}
+
+Pula evidence (\texttt{evidence\_pool}) przekazywana jest do agenta jako
+zserializowany JSON. Model otrzymuje równocześnie treść pod-twierdzenia
+i pełną listę kandydatów, co umożliwia ocenę relevancji w kontekście.
+Zgodnie z system promptem agent ma zwrócić pustą listę wyłącznie wtedy,
+gdy absolutnie żaden fragment nie jest relevantny -- domyślna polityka
+jest inkluzyjna (lepszy false positive niż pominięcie dowodu).
+
+W eksperymencie E3 (sabotujący agent) Retriever zostanie zastąpiony wariantem
+zwracającym losowe identyfikatory fragmentów, co symuluje agenta celowo
+dezinformującego pipeline.
+
+\subsubsection{Verifier (\texttt{agents/verifier.py})}
+
+Verifier jest najbardziej rozbudowanym agentem pipelinu. Dla każdego
+pod-twierdzenia zestawia wybrane przez Retriever fragmenty i produkuje
+obiekt \texttt{Constraint} per fragment. Kluczowe decyzje projektowe:
+
+\begin{itemize}
+    \item \textbf{Batch processing per pod-twierdzenie.} Wszystkie fragmenty
+        przypisane do danego pod-twierdzenia są przekazywane w jednym
+        wywołaniu LLM. Zmniejsza to liczbę wywołań z
+        $|\text{sub\_claims}| \times |\text{chunks}|$ do
+        $|\text{sub\_claims}|$ i pozwala modelowi wykrywać inter-chunk
+        dependencies (pole \texttt{multi\_hop\_note}).
+
+    \item \textbf{Chain-of-thought.} Każdy werdykt poprzedzony jest listą
+        2--4 kroków rozumowania (\texttt{reasoning\_steps}), co zgodne jest z
+        techniką \textit{chain-of-thought prompting} (Wei et al., 2022).
+        Pole to służy zarówno debugowaniu jak i późniejszej analizie jakości
+        reasoning.
+
+    \item \textbf{Confidence jako samodeklaracja modelu.} W obecnej
+        implementacji confidence pochodzi z self-assessment modelu (float
+        w $[0,1]$), nie z log-prawdopodobieństw tokenów. Przejście na
+        log-probs jest planowane w Fazie~3, kiedy confidence będzie wejściem
+        do solvera MaxSAT -- precyzja szacowania stanie się wówczas krytyczna.
+\end{itemize}
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+class ChunkVerdict(BaseModel):
+    chunk_id: str
+    reasoning_steps: list[str]
+    polarity: Literal["SUPPORTS", "REFUTES", "NEUTRAL"]
+    confidence: float = Field(ge=0.0, le=1.0)
+    explanation: str
+
+class VerifierOutput(BaseModel):
+    verdicts: list[ChunkVerdict]
+    multi_hop_note: str | None = None
+\end{lstlisting}
+
+Dla każdego werdyktu tworzony jest obiekt \texttt{Constraint} z unikalnym
+identyfikatorem UUID[:8] i dodawany do listy \texttt{constraints} w stanie
+pipelinu.
+
+\subsubsection{Critic (\texttt{agents/critic.py})}
+
+Critic pełni dwojaką rolę: \textbf{deterministycznego solvera} (obliczenie
+score i werdyktu) oraz \textbf{językowego interpretatora} (wyjaśnienie
+werdyktu i wykrycie sprzeczności). Podział ten jest celowy -- zapewnia, że
+końcowy werdykt jest zawsze wyznaczany w sposób algorytmicznie kontrolowalny,
+a LLM służy wyłącznie do komunikacji wyników.
+
+\medskip\noindent\textbf{Krok deterministyczny.} Na początku węzła wywoływana
+jest funkcja \texttt{compute\_score(constraints)} z modułu
+\texttt{core/scoring.py}, a następnie \texttt{score\_to\_verdict(score)}.
+Werdykt jest ustalony \textit{zanim} LLM cokolwiek wygeneruje.
+
+\medskip\noindent\textbf{Krok językowy.} LLM otrzymuje gotowy werdykt wraz ze
+wszystkimi constraints i ma za zadanie: (1)~zidentyfikować pary sprzeczne
+(ten sam pod-claim, przeciwne polarności), (2)~wygenerować 2--4-zdaniowe
+uzasadnienie dlaczego algorytmiczny werdykt jest sensowny w kontekście
+zebranych constraints.
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+class Contradiction(BaseModel):
+    sub_claim: str
+    chunk_id_a: str
+    chunk_id_b: str
+    reason: str
+
+class CriticOutput(BaseModel):
+    contradictions: list[Contradiction]
+    reasoning: str
+\end{lstlisting}
+
+System prompt Critica explicite zabrania mu podejmowania własnego werdyktu
+(\textit{``your job is NOT to re-decide it''}), co eliminuje ryzyko
+konfliktu między decyzją algorytmiczną a generatywną.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Moduł scoringowy -- \texttt{core/scoring.py}}
+% ─────────────────────────────────────────────────────────────────
+
+Moduł implementuje dwie funkcje publiczne:
+
+\subsubsection*{\texttt{compute\_score(constraints)}}
+
+Oblicza ważoną-średnią polarność wszystkich constraints:
+
+\[
+\text{score} =
+\frac{\displaystyle\sum_{i} \text{confidence}_i \cdot w(\text{polarity}_i)}
+     {\displaystyle\sum_{i} \text{confidence}_i}
+\quad \in [-1,\; +1]
+\]
+
+gdzie wagi polarności wynoszą:
+$w(\texttt{SUPPORTS}) = +1{,}0$,
+$w(\texttt{REFUTES}) = -1{,}0$,
+$w(\texttt{NEUTRAL}) = 0{,}0$.
+Funkcja zwraca $0{,}0$ jeśli suma confidence jest mniejsza od $10^{-9}$
+(guard against division by zero).
+
+Formuła ta stanowi bezpośredni poprzednik metryki \textit{Evidence Strength}
+zdefiniowanej w Szkicu projektu (Faza~4). W Fazie~3, gdy confidence zostanie
+zastąpione wartościami Shapleya ($\hat{\phi}_i$), mianownik zmieni się na
+$\sum_i |\hat{\phi}_i|$, co da pełną formułę ES.
+
+\subsubsection*{\texttt{score\_to\_verdict(score)}}
+
+Mapuje score na jeden z trzech werdyktów przez symetryczny próg $\theta$:
+
+\[
+\text{verdict} =
+\begin{cases}
+\texttt{SUPPORTS}        & \text{jeśli } \text{score} > \theta \\
+\texttt{REFUTES}         & \text{jeśli } \text{score} < -\theta \\
+\texttt{NOT ENOUGH INFO} & \text{w przeciwnym razie}
+\end{cases}
+\]
+
+Wartość $\theta$ konfigurowana jest przez zmienną środowiskową
+\texttt{VERDICT\_THRESHOLD} (domyślnie $0{,}3$). Parametryzacja przez
+zmienne środowiskowe umożliwia sweep po wartościach progu bez modyfikacji kodu.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Aproksymacja Shapleya -- \texttt{core/shapley.py}}
+% ─────────────────────────────────────────────────────────────────
+
+W kodzie została dodana osobna implementacja aproksymacji wartości Shapleya
+metodą Monte Carlo. Moduł \texttt{core/shapley.py} liczy dla każdego
+constraintu średni marginalny wkład do funkcji użyteczności, którą na obecnym
+etapie jest wynik zwracany przez \texttt{compute\_score()}.
+
+\subsubsection*{Zasada działania}
+
+Dla każdej losowo przetasowanej permutacji constraintów obliczany jest
+przyrost wyniku po dołączeniu kolejnego constraintu do już zebranych.
+Jeśli $S_k$ oznacza prefiks zbudowany przed dodaniem constraintu $i$, to
+wkład marginalny ma postać:
+
+\[
+\Delta_i^{(k)} = v(S_k \cup \{i\}) - v(S_k)
+\]
+
+gdzie $v(\cdot)$ to funkcja użyteczności oparta na obecnym scoringu.
+Średnia z $m$ permutacji daje przybliżoną wartość Shapleya:
+
+\[
+\hat{\phi}_i = \frac{1}{m} \sum_{k=1}^{m} \Delta_i^{(k)}
+\]
+
+\subsubsection*{Integracja z pipeline'em}
+
+Po obliczeniu wartości $\hat{\phi}_i$ każdemu constraintowi przypisywane jest
+pole \texttt{shapley\_weight}. Węzeł \texttt{Critic} dołącza tę wartość do
+zwracanego stanu i prezentuje ją w podsumowaniu CLI, dzięki czemu można
+bezpośrednio porównać confidence modelu z rzeczywistym wkładem constraintu
+do wyniku końcowego.
+
+\subsubsection*{Interpretacja praktyczna}
+
+Wartości dodatnie oznaczają, że dany constraint wspiera końcowy wynik,
+natomiast wartości ujemne wskazują constrainty osłabiające spójność dowodów.
+Na obecnym etapie Shapley służy jako warstwa analityczna nad istniejącym
+scoringiem; w kolejnej fazie ten sam mechanizm może zostać podpięty pod
+funkcję użyteczności pochodzącą z solvera MaxSAT.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Ładowanie danych -- \texttt{data/loader.py}}
+% ─────────────────────────────────────────────────────────────────
+
+W bieżącej fazie dane ładowane są z pliku \texttt{mock\_data.json}
+zawierającego instancje w formacie zgodnym z FEVEROUS. Każda instancja
+zawiera pola: \texttt{id}, \texttt{claim}, \texttt{verdict} (ground truth)
+oraz \texttt{evidence\_pool} -- listę słowników z polami \texttt{id}
+i \texttt{text}.
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single, language=Python]
+def load_claims() -> list[dict]:
+    with open(_DATA_PATH) as f:
+        return json.load(f)
+\end{lstlisting}
+
+Abstrakcja loadera umożliwia podmianę źródła danych bez modyfikacji reszty
+systemu -- wystarczy zmienić implementację \texttt{load\_claims()} tak, by
+czytała z rzeczywistego zbioru FEVEROUS (Hugging Face lub lokalny dump).
+Planowane jest dodanie \texttt{loader\_feverous.py} w Fazie~5 przed
+eksperymentami E1.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Interfejs uruchomieniowy -- \texttt{main.py}}
+% ─────────────────────────────────────────────────────────────────
+
+Punkt wejścia systemu implementuje kolorowy CLI z następującymi funkcjami:
+
+\begin{itemize}
+    \item \textbf{Tryb pojedynczego claimu}: \texttt{python main.py 0}
+        -- uruchamia pipeline dla claimu o podanym indeksie,
+    \item \textbf{Tryb wsadowy}: \texttt{python main.py}
+        -- przetwarza sekwencyjnie wszystkie claimy z datasetu,
+    \item \textbf{Tryb verbose}: flaga \texttt{-{}-verbose} lub \texttt{-v}
+        -- wyświetla chain-of-thought każdego constraintu.
+\end{itemize}
+
+Wyniki prezentowane są z kolorowym kodowaniem: zielony dla \texttt{SUPPORTS},
+czerwony dla \texttt{REFUTES}, żółty dla \texttt{NOT ENOUGH INFO}. Każdy run
+kończy się podsumowaniem zawierającym: werdykt, score z wizualizacją jako
+pasek postępu $[-1, +1]$, uzasadnienie Critica, liczbę pod-twierdzeń,
+constraints i wykrytych sprzeczności.
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Konfiguracja modeli językowych}
+% ─────────────────────────────────────────────────────────────────
+
+Wszystkie cztery agenty korzystają z jednego modelu \textbf{Mistral}
+serwowanego lokalnie przez \textbf{Ollama}. Konfiguracja odbywa się przez
+zmienne środowiskowe (plik \texttt{.env}):
+
+\begin{lstlisting}[basicstyle=\ttfamily\small, frame=single]
+OLLAMA_MODEL=mistral
+OLLAMA_BASE_URL=http://localhost:11434
+VERDICT_THRESHOLD=0.3
+\end{lstlisting}
+
+Każdy agent inicjalizuje instancję LLM \textit{lazy} (przy pierwszym
+wywołaniu) i przechowuje ją jako zmienna modułu -- unika to kosztownego
+re-inicjalizowania klienta przy każdym wywołaniu węzła. Temperatura ustawiona
+jest na $0$ dla wszystkich agentów, co zapewnia reprodukowalność wyników
+eksperymentalnych.
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{llll}
+\toprule
+\textbf{Agent} & \textbf{Model (Faza~2)} & \textbf{Model (docelowy)} & \textbf{Uzasadnienie zmiany} \\
+\midrule
+Generator & Mistral (Ollama) & Gemini Flash (API) & jednorazowy, drogi prompt; darmowy tier \\
+Retriever & Mistral (Ollama) & Llama~3.2 (Ollama) & tanie, liczne wywołania \\
+Verifier  & Mistral (Ollama) & Llama~3.2 (Ollama) & tanie, liczne wywołania \\
+Critic    & Mistral (Ollama) & Mistral (Ollama)   & bez zmian \\
+\bottomrule
+\end{tabular}
+\caption{Modele językowe w Fazie~2 i konfiguracja docelowa}
+\end{table}
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Przykład przepływu dla pojedynczego claimu}
+% ─────────────────────────────────────────────────────────────────
+
+Poniżej przedstawiony jest uproszczony przepływ danych dla przykładowego
+twierdzenia z zestawu mock:
+
+\begin{enumerate}
+    \item \textbf{Generator} rozbija claim na $k = 4\text{--}6$
+        pod-twierdzeń, np.: \textit{``The Eiffel Tower was built in 1889''},
+        \textit{``The Eiffel Tower is located in Paris''}, itd.
+
+    \item \textbf{Retriever} dla każdego pod-twierdzenia selekcjonuje
+        4--5 chunk\_ids z puli 20--25 kandydatów;
+        łącznie wskazuje $k \times 4 \approx 20$~fragmentów (z powtórzeniami).
+
+    \item \textbf{Verifier} wywołuje LLM $k$ razy (raz na pod-twierdzenie),
+        produkując $k \times 4 \approx 20$ obiektów \texttt{Constraint},
+        każdy z polem \texttt{reasoning\_steps} i \texttt{confidence}.
+
+    \item \textbf{Critic} oblicza $\text{score} \in [-1, +1]$ przez
+        \texttt{compute\_score()}, mapuje na werdykt przez
+        \texttt{score\_to\_verdict()}, a następnie wywołuje LLM w celu
+        identyfikacji sprzeczności i wygenerowania uzasadnienia.
+
+    \item \textbf{main.py} prezentuje wynik z porównaniem do ground truth
+        i kolorowym wskaźnikiem poprawności (\textcolor{green}{\checkmark}/\textcolor{red}{\texttimes}).
+\end{enumerate}
+
+% ─────────────────────────────────────────────────────────────────
+\subsection{Stan bieżący i planowane rozszerzenia}
+% ─────────────────────────────────────────────────────────────────
+
+Tabela poniżej zestawia zrealizowane komponenty Fazy~2 z planowanymi
+rozszerzeniami w kolejnych fazach:
+
+\begin{table}[H]
+\centering\small
+\begin{tabular}{p{4.5cm}lp{5.5cm}}
+\toprule
+\textbf{Komponent} & \textbf{Status} & \textbf{Planowane rozszerzenie} \\
+\midrule
+Graf LangGraph (4 węzły, liniowy)      & \checkmark zrealizowany & warunkowe krawędzie dla E3 \\
+Dataclass \texttt{Constraint}          & \checkmark zrealizowany & pole \texttt{shapley\_weight} (wdrożone) \\
+Scoring: confidence-weighted mean      & \checkmark zrealizowany & zastąpienie wagami Shapleya (Faza~3) \\
+Verdict threshold $\theta$             & \checkmark zrealizowany & sweep po $\theta$ w eksperymentach \\
+Loader: mock JSON                      & \checkmark zrealizowany & \texttt{loader\_feverous.py} (Faza~5) \\
+Chain-of-thought w Verifier            & \checkmark zrealizowany & analiza jakości reasoning w ewaluacji \\
+Confidence z log-prawdopodobieństw     & $\circ$ planowane       & Faza~3 (PySAT + Shapley) \\
+MaxSAT solver (RC2, PySAT)             & $\circ$ planowane       & Faza~4 \\
+Monte Carlo Shapley ($m=1000$)         & \checkmark zrealizowany & Faza~3 \\
+Sabotujący Retriever/Verifier (E3)     & $\circ$ planowane       & Faza~5, eksperyment E3 \\
+MLflow + Hydra                         & $\circ$ planowane       & Faza~6 \\
+\bottomrule
+\end{tabular}
+\caption{Status komponentów systemu po Fazie~2 oraz wdrożeniu Shapley}
+\end{table}
+
+Bieżąca implementacja stanowi kompletną, działającą warstwę bazową:
+pipeline przetwarza twierdzenia end-to-end, produkuje ustrukturyzowane
+constraints, wyznacza werdykty w sposób reprodukowalny i dodatkowo liczy
+aproksymowane wartości Shapleya dla poszczególnych constraints. Architektura
+modułowa umożliwia niezależne rozszerzanie każdego komponentu bez
+refaktoryzacji pozostałych -- kluczowa własność przy planowanym dodaniu
+solwera MaxSAT w kolejnych fazach.
+
+
+
+
+\end{document}

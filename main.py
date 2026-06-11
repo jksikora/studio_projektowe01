@@ -29,10 +29,12 @@ POLARITY_COLOR = {
 def print_constraints(constraints: list[dict], verbose: bool) -> None:
     for c in constraints:
         pol_color = POLARITY_COLOR.get(c["polarity"], RESET)
+        shapley = c.get("shapley_weight")
+        shapley_part = f" shap={shapley:+.4f}" if shapley is not None else ""
         line = (
             f"    {DIM}[{c['source_chunk_id']}]{RESET} "
             f"{pol_color}{c['polarity']:8}{RESET} "
-            f"conf={c['confidence']:.2f}  {DIM}{c.get('explanation', '')}{RESET}"
+            f"conf={c['confidence']:.2f}{shapley_part}  {DIM}{c.get('explanation', '')}{RESET}"
         )
         print(line)
         if verbose and c.get("reasoning_steps"):

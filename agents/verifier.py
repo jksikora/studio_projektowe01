@@ -28,7 +28,7 @@ def _get_llm() -> ChatOllama:
     global _llm
     if _llm is None:
         _llm = ChatOllama(
-            model=os.getenv("OLLAMA_MODEL", "mistral"),
+            model=os.getenv("OLLAMA_MODEL", "phi3:mini"),
             base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
             temperature=0,
         )
