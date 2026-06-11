@@ -12,3 +12,4 @@ class Constraint(BaseModel):
     reasoning_steps: list[str] = Field(default_factory=list)
     explanation: str = ""
     shapley_weight: float | None = None
+    formal: str | None = None

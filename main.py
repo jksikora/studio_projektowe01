@@ -63,6 +63,7 @@ def run(claim_index: int | None = None, verbose: bool = False) -> None:
             "constraints": [],
             "multi_hop_notes": [],
             "contradictions": [],
+            "evidence_strength": 0.0,
             "score": 0.0,
             "verdict": "",
             "reasoning": "",
@@ -77,6 +78,8 @@ def run(claim_index: int | None = None, verbose: bool = False) -> None:
         print(f"\n{BOLD}--- Summary ---{RESET}")
         print(f"  Verdict:      {color}{result['verdict']}{RESET}  {match_str}")
         print(f"  Score:        {score:+.3f}  {score_bar}")
+        if result.get("evidence_strength") is not None:
+            print(f"  Evidence:    {result['evidence_strength']:.3f}")
         print(f"  Reasoning:    {result['reasoning']}")
         print(f"  Sub-claims:   {len(result['sub_claims'])}")
         print(f"  Constraints:  {len(result['constraints'])}")

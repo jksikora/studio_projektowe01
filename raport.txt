@@ -799,6 +799,63 @@ modułowa umożliwia niezależne rozszerzanie każdego komponentu bez
 refaktoryzacji pozostałych -- kluczowa własność przy planowanym dodaniu
 solwera MaxSAT w kolejnych fazach.
 
+% ─────────────────────────────────────────────────────────────────
+\subsection{Plan migracji do wersji docelowej}
+% ─────────────────────────────────────────────────────────────────
+
+Docelowa wersja systemu wymaga przejścia od obecnego scoringu
+heurystycznego do formalnego kodowania w MaxSAT. Migrację warto przeprowadzić
+etapami, tak aby każda zmiana dawała działający punkt kontrolny i nie
+wymuszała jednorazowego przepisywania całego pipelinu.
+
+\subsubsection*{Etap 1 -- Ujednolicenie reprezentacji constraints}
+
+Pierwszym krokiem jest doprecyzowanie, które pola constraintu są wejściem do
+solvera, a które są metadanymi diagnostycznymi. W praktyce oznacza to, że
+\mbox{Constraint} pozostaje jedynym źródłem informacji o dowodzie, ale
+otrzymuje dodatkowe pole formalne, np. atom logiczny lub identyfikator
+zmiennej SAT. Na tym etapie nie zmienia się jeszcze logika decyzyjna.
+
+\subsubsection*{Etap 2 -- Dodanie warstwy formalizacji}
+
+Następnie należy zbudować warstwę tłumaczącą constraints na reprezentację
+SAT/MaxSAT. W tej warstwie każdy constraint jest mapowany na zmienną i
+klauzulę ważoną, a zależności między sprzecznymi constraintami są kodowane
+jako ograniczenia wzajemnie się wykluczające. To właśnie tutaj pojawia się
+rola RC2 z PySAT jako rozwiązywacza.
+
+\subsubsection*{Etap 3 -- Podmiana scoringu w Criticu}
+
+Po zbudowaniu formalizacji \texttt{Critic} przestaje wyznaczać werdykt na
+podstawie średniej ważonej. Zamiast tego pobiera wynik z solvera, oblicza
+evidence strength i dopiero na tej podstawie zwraca \texttt{SUPPORTS},
+\mbox{REFUTES} albo \mbox{NOT ENOUGH INFO}. LLM pozostaje w tej fazie
+wyłącznie interpretatorem wyniku.
+
+\subsubsection*{Etap 4 -- Spięcie Shapleya z MaxSAT}
+
+W obecnej implementacji Shapley działa względem prostego scoringu.
+W wersji docelowej ten sam moduł powinien liczyć wkład constraintów do
+funkcji użyteczności zwracanej przez solver MaxSAT. Dzięki temu
+$\hat{\phi}_i$ staje się wagą zgodną z formalnym modelem, a nie tylko
+wskaźnikiem heurystycznym.
+
+\subsubsection*{Etap 5 -- Walidacja i porównanie z baseline'em}
+
+Ostatni krok to uruchomienie obu wersji równolegle: obecnej wersji
+heurystycznej i docelowej wersji formalnej. Porównanie powinno obejmować
+accuracy, macro-F1, Hallucination Rate oraz rozkład wartości Shapleya.
+Pozwoli to pokazać, czy przejście do MaxSAT rzeczywiście poprawia stabilność
+decyzji i odporność na szum w evidence.
+
+\medskip
+
+W praktyce migracja nie oznacza porzucenia obecnego kodu, lecz stopniowe
+przesuwanie odpowiedzialności za decyzję z \texttt{compute\_score()} do
+solvera formalnego. Obecna wersja stanowi więc sensowny etap pośredni,
+który dostarcza już działający pipeline, a jednocześnie pozostawia jasną
+ścieżkę przejścia do architektury opisanej w raporcie.
+
 
 
 

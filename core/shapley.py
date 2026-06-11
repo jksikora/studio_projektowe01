@@ -4,17 +4,26 @@ import os
 import random
 from collections.abc import Callable
 
-from core.scoring import compute_score
+from core.maxsat import solve_maxsat
 
 
 ScoreFn = Callable[[list[dict]], float]
+
+
+def maxsat_utility(constraints: list[dict]) -> float:
+    """Utility function used for Monte Carlo Shapley.
+
+    Uses the current MaxSAT solver and measures the strength of the best
+    verdict on the provided subset.
+    """
+    return solve_maxsat(constraints)["evidence_strength"]
 
 
 def compute_shapley_values(
     constraints: list[dict],
     sample_size: int | None = None,
     seed: int | None = None,
-    score_fn: ScoreFn = compute_score,
+    score_fn: ScoreFn = maxsat_utility,
 ) -> dict[str, float]:
     """Approximate per-constraint Shapley values with Monte Carlo permutations.
 
