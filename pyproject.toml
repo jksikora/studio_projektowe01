@@ -1,0 +1,20 @@
+[project]
+name = "project"
+version = "0.1.0"
+description = "Shapley-Guided Constraint Satisfaction in Multi-Agent LLM Systems"
+requires-python = ">=3.12"
+dependencies = [
+    "langgraph>=0.2",
+    "langchain-core>=0.3",
+    "pydantic>=2.0",
+    "python-dotenv>=1.0",
+    "langchain-ollama>=1.1.0",
+    "python-sat[pblib,aiger]",
+    "matplotlib>=3.11.0",
+    "seaborn>=0.13.2",
+    "pandas>=3.0.3",
+    "numpy>=2.4.6",
+    "scikit-learn>=1.9.0",
+    "jupyter>=1.1.1",
+    "nbconvert>=7.17.1",
+]
