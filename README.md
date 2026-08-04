@@ -145,7 +145,7 @@ All scripts live in `experiments/` and can be run as modules (`python -m experim
 | `e3_contamination.py` | How resilient is each mode to 0/1/3/5 pre-crafted, topically *related but factually wrong* adversarial chunks per claim? |
 | `e4_constraint_injection.py` | If 0/1/3 adversarial constraints (wrong polarity, inflated confidence 0.80–0.92) are injected directly at the solver's input, bypassing the LLM agents entirely, does M1 still assign them near-zero weight? |
 
-According to the accompanying project report, on the 20-claim evaluation set M1 improves accuracy by +20pp over both baselines (0.85 vs 0.65) and doubles REFUTES recall (0.70 vs 0.30), while staying at 60% accuracy under the heaviest contamination/injection levels tested, where B1/B2 fall to as low as 20% (see: [project report](raport.pdf)).
+According to the accompanying project report, on the 20-claim evaluation set M1 improves accuracy by +20pp over both baselines (0.85 vs 0.65) and doubles REFUTES recall (0.70 vs 0.30), while staying at 60% accuracy under the heaviest contamination/injection levels tested, where B1/B2 fall to as low as 20% (see: [project report](report.pdf)).
 
 ## Repository structure
 
